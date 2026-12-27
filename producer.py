@@ -8,6 +8,7 @@ import os
 import shutil
 import signal
 import subprocess
+import textwrap
 import time
 import requests
 import glob
@@ -239,7 +240,8 @@ def concat_clips(norm_paths, output_path):
 
 # ─── CAPTION HELPERS ─────────────────────────────────────────────────────────
 
-def build_drawtext(captions, norm_paths, final_dur, font_size=50, y_pos='h-170', font_path=FONT_PATH):
+def build_drawtext(captions, norm_paths, final_dur, font_size=50, y_pos='h-170', width=1920, font_path=None):
+    font_path = font_path or FONT_PATH
     cum_starts = []
     t = 0.0
     for _, d, *_ in norm_paths:
@@ -254,23 +256,28 @@ def build_drawtext(captions, norm_paths, final_dur, font_size=50, y_pos='h-170',
         te = min(start + dur - 1.0, final_dur - 0.5)
         if te <= ts:
             te = start + dur
-        cap = captions[i].replace("'", "")  # avoid shell quoting issues
-        parts.append(
-            f"drawtext=fontfile={font_path}:text='{cap}':"
-            f"fontsize={font_size}:fontcolor=white@0.95:"
-            f"x=(w-text_w)/2:y={y_pos}:"
-            f"box=1:boxcolor=black@0.5:boxborderw=18:"
-            f"shadowx=2:shadowy=2:shadowcolor=black@0.7:"
-            f"enable='between(t,{ts:.2f},{te:.2f})'"
-        )
+        # Wrap so that no line is wider than the frame; one box per line, centred
+        lines = textwrap.wrap(captions[i], width=int(0.86 * width / (font_size * 0.62)))
+        for n, line in enumerate(lines):
+            txt = WORK_DIR / f'cap_{i:02d}_{n}.txt'     # a file needs no escaping
+            txt.write_text(line, encoding='utf-8')
+            up = (len(lines) - 1 - n) * int(font_size * 1.55)
+            parts.append(
+                f"drawtext=fontfile={font_path}:textfile={txt}:expansion=none:"
+                f"fontsize={font_size}:fontcolor=white@0.95:"
+                f"x=(w-text_w)/2:y={y_pos}-{up}:"
+                f"box=1:boxcolor=black@0.5:boxborderw=14:"
+                f"shadowx=2:shadowy=2:shadowcolor=black@0.7:"
+                f"enable='between(t,{ts:.2f},{te:.2f})'"
+            )
     return ','.join(parts)
 
 # ─── PRODUCE ─────────────────────────────────────────────────────────────────
 
-def render(clips, captions, music, output, max_len, music_start, font_size, y_pos):
+def render(clips, captions, music, output, max_len, music_start, font_size, y_pos, width):
     combined = str(WORK_DIR / 'combined.mp4')
     dur = min(concat_clips(clips, combined), max_len)
-    text = build_drawtext(captions, clips, dur, font_size=font_size, y_pos=y_pos)
+    text = build_drawtext(captions, clips, dur, font_size=font_size, y_pos=y_pos, width=width)
     if get_duration(music) < music_start + 20:
         music_start = 0
     print(f"Rendering {Path(output).name} ({dur:.0f}s, {len(clips)} clips)...")
@@ -318,7 +325,7 @@ def produce(topic, idx, used):
         raise RuntimeError(f"Only {len(main)} landscape clips could be used")
     music = download_music(topic['music_url'])
     main_path = render(main, topic['captions_main'], music, str(WORK_DIR / 'FINAL_main.mp4'),
-                       95, 0, 50, 'h-170')
+                       95, 0, 50, 'h-170', 1920)
     check_video(main_path, 15, 100)
 
     print("\n=== SHORTS (portrait 9:16) ===")
@@ -331,7 +338,7 @@ def produce(topic, idx, used):
         if sum(d for _, d, _ in part) < 10:
             continue          # better one good Short than a second one with repeated clips
         out = render(part, topic[f'captions_short{n}'], music, str(WORK_DIR / f'SHORT{n}.mp4'),
-                     57, 25 * n, 60, 'h-420')
+                     57, 25 * n, 60, 'h-420', 1080)
         check_video(out, 8, 60)
         shorts.append(out)
     return main_path, shorts, [relevance.key(c) for _, _, c in main + short_clips]
@@ -343,6 +350,8 @@ def cleanup():
         str(WORK_DIR / 'raw_*.mp4'),
         str(WORK_DIR / 'norm_*.mp4'),
         str(WORK_DIR / 'combined_*.mp4'),
+        str(WORK_DIR / 'combined.mp4'),
+        str(WORK_DIR / 'cap_*.txt'),
         str(WORK_DIR / 'concat.txt'),
         str(WORK_DIR / 'music.mp3'),
     ]

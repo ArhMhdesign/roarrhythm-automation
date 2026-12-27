@@ -15,7 +15,7 @@ from uploader import get_youtube, upload_video, get_channel_stats
 from reporter import report_success, report_error
 
 MAX_FAILURES = 3        # broken downloads, FFmpeg errors ...
-MAX_NO_FOOTAGE = 15     # topics skipped because stock sites have too little of them
+MAX_NO_FOOTAGE = 20     # topics skipped because stock sites have too little of them
 
 
 def produce_next(notes):

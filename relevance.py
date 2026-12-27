@@ -40,13 +40,13 @@ _REJECT = {w for r in REJECT for w in words(r)}
 
 
 def score(text, must, reject=()):
-    """0 = off topic. Higher = the subject is named earlier in the description.
+    """0 = off topic, or the subject is only a late side remark; 3 = named first.
 
     must: "snow leopard | irbis" means (snow AND leopard) OR irbis.
     """
     ws = words(text)
     have = set(ws)
-    banned = _REJECT | {w for r in reject for w in words(r)}
+    banned = (_REJECT | {w for r in reject for w in words(r)}) - set(words(must))
     if have & banned:
         return 0
     best = 0
@@ -54,7 +54,7 @@ def score(text, must, reject=()):
         need = words(option)
         if need and set(need) <= have:
             first = max(ws.index(w) for w in need)
-            best = max(best, 3 if first < 6 else 2 if first < 14 else 1)
+            best = max(best, 3 if first < 6 else 2 if first < 14 else 0)
     return best
 
 
