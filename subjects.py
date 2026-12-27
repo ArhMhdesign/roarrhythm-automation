@@ -1,6 +1,7 @@
 """
 What a clip must show for each topic, by topic index.
-"snow leopard | irbis" means (snow AND leopard) OR irbis. Singular words.
+"snow leopard | irbis" means the phrase "snow leopard", or "irbis". Singular words.
+"bat+cave" means both words anywhere in the description.
 Every topic needs an entry; tests fail if one is missing.
 """
 MUST = {
@@ -13,7 +14,7 @@ MUST = {
     6: 'elephant',  # Elephants
     7: 'aurora | northern light | polar light',  # Northern Lights
     8: 'hummingbird | colibri',  # Hummingbirds
-    9: 'deep sea | deep ocean | jellyfish | underwater ocean | underwater sea | underwater',  # Oceans Deep
+    9: 'deep sea | deep ocean | jellyfish | underwater',  # Oceans Deep
     10: 'lion | lioness',  # Lions
     11: 'forest',  # Forests
     12: 'octopus',  # Octopuses
@@ -75,7 +76,7 @@ MUST = {
     68: 'spinner dolphin',  # Spinner Dolphins
     69: 'albatross',  # Albatrosses
     70: 'panda',  # Giant Pandas
-    71: 'bat animal | fruit bat | flying fox | bat cave | bat flying | bat wildlife | bat mammal | bat night',  # Bats
+    71: 'fruit bat | flying fox | bat+cave | bat+mammal | bat+wildlife | bat+flying',  # Bats
     72: 'cuttlefish | sepia fish',  # Cuttlefish
     73: 'archerfish | archer fish',  # Archerfish
     74: 'shoebill',  # Shoebill Storks
@@ -106,7 +107,7 @@ MUST = {
     99: 'kingfisher',  # Kingfishers
     100: 'pelican',  # Pelicans
     101: 'hedgehog',  # Hedgehogs
-    102: 'raccoon',  # Raccoons
+    102: 'raccoon | racoon',  # Raccoons
     103: 'seal',  # Seals
     104: 'bison',  # Bison
     105: 'ladybug | ladybird',  # Ladybugs
@@ -125,12 +126,12 @@ MUST = {
 # Words that mean another animal, a man-made thing, or animals in distress
 REJECT = {
     0: ['caterpillar', 'larva'],
-    1: ['owl', 'football', 'flag', 'airplane'],
+    1: ['owl', 'football', 'flag', 'airplane', 'ray'],
     2: ['wreck'],
     3: ['husky', 'sled', 'dog', 'chamois'],
     4: ['jar', 'candle', 'beeswax'],
     5: ['pool', 'hoop', 'performance', 'show'],
-    7: ['reindeer'],
+    7: ['reindeer', 'house'],
     8: ['moth'],
     9: ['wreck', 'scuba', 'diver'],
     10: ['sea', 'mountain'],
@@ -147,11 +148,12 @@ REJECT = {
     26: ['butterfly'],
     33: ['sea', 'race', 'carousel', 'riding', 'rider', 'carriage', 'saddle', 'stable', 'racing', 'jockey'],
     41: ['cage'],
+    42: ['clothes', 'costume', 'show', 'baboon'],
     47: ['struggling'],
     52: ['performance', 'show'],
     54: ['husky', 'sled', 'wolf'],
-    57: ['cage', 'car'],
-    61: ['leopard'],
+    57: ['cage', 'car', 'vehicle', 'engine'],
+    61: ['leopard', 'king', 'crown'],
     65: ['spider'],
     70: ['red'],
     71: ['baseball', 'cricket', 'halloween', 'fox'],
@@ -166,7 +168,7 @@ REJECT = {
     98: ['cigarette'],
     99: ['beer'],
     101: ['cactus'],
-    103: ['lion', 'navy'],
+    103: ['lion', 'navy', 'wax'],
     107: ['man', 'lily', 'crab', 'monkey', 'plant'],
     108: ['shoebill', 'baby'],
     111: ['sea'],

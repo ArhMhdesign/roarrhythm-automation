@@ -83,12 +83,15 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add state.json
-          git diff --cached --quiet && exit 0
-          git commit -m "chore: update topic state [skip ci]"
+          cp state.json /tmp/state.json
+          # Our state always wins: put it on top of whatever main holds by now
           for i in 1 2 3 4 5; do
-            git push origin HEAD:main && exit 0
-            git pull --rebase origin main || true
+            git fetch -q origin main && git reset -q --hard origin/main
+            cp /tmp/state.json state.json
+            git add state.json
+            git diff --cached --quiet && exit 0
+            git commit -q -m "chore: update topic state [skip ci]"
+            git push -q origin HEAD:main && exit 0
             sleep 5
           done
           exit 1

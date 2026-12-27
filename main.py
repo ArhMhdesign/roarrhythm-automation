@@ -5,6 +5,7 @@ Runs in GitHub Actions. No browser, no Drive mount needed.
 
 import os
 import sys
+import time
 import traceback
 
 import state
@@ -15,6 +16,7 @@ from uploader import get_youtube, upload_video, get_channel_stats
 from reporter import report_success, report_error
 
 MAX_FAILURES = 3        # broken downloads, FFmpeg errors ...
+MAX_MINUTES = 50        # start no new topic after this, so the step limit is not hit
 MAX_NO_FOOTAGE = 20     # topics skipped because stock sites have too little of them
 
 
@@ -22,8 +24,9 @@ def produce_next(notes):
     """Produce the next topic; if it cannot be produced, move on to another."""
     data = state.load()
     used = data.get("used", {})
-    failures, skipped = 0, []
-    while failures < MAX_FAILURES and len(skipped) < MAX_NO_FOOTAGE:
+    failures, skipped, start = 0, [], time.monotonic()
+    while failures < MAX_FAILURES and len(skipped) < MAX_NO_FOOTAGE \
+            and time.monotonic() - start < MAX_MINUTES * 60:
         idx = state.pick(len(TOPICS))
         topic = TOPICS[idx]
         print(f"Today's topic: {topic['name']}", flush=True)
@@ -72,8 +75,13 @@ def main():
                 category_id=topic['category_id'],
                 is_short=False
             )
-        except Exception:
-            state.release()
+        except Exception as exc:
+            # 400 = YouTube refuses this very video; anything else is not the topic's fault
+            refused = getattr(getattr(exc, "resp", None), "status", None)
+            if str(refused) == "400" and "uploadLimit" not in str(exc):
+                state.mark_failed(idx)
+            else:
+                state.release()
             raise
         state.mark_done(idx, clips)
 

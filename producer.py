@@ -103,6 +103,17 @@ def get_duration(path):
     except ValueError:
         return 0.0
 
+def make_music(dest):
+    """Last resort when no track can be downloaded: a soft pad made by FFmpeg."""
+    tone = "+".join(f"0.09*sin(2*PI*{f}*t)*(0.6+0.4*sin(2*PI*t/{p}))"
+                    for f, p in ((110, 17), (164.81, 23), (220, 13), (277.18, 19), (329.63, 29)))
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+         f"aevalsrc='{tone}|{tone}':s=44100:d=180", "-af",
+         "lowpass=f=900,aecho=0.8:0.7:900|1400:0.35|0.25,afade=t=in:d=4,afade=t=out:st=176:d=4,volume=1.6",
+         "-b:a", "192k", str(dest)], check=True, timeout=180)
+
+
 def download_music(music_url):
     music_path = WORK_DIR / 'music.mp3'
     if music_path.exists() and get_duration(music_path) > 30:
@@ -129,7 +140,9 @@ def download_music(music_url):
                 return str(music_path)
         except Exception:
             continue
-    raise RuntimeError("Could not download music")
+    print("No track could be downloaded; using a generated pad")
+    make_music(music_path)
+    return str(music_path)
 
 # ─── SEARCH ─────────────────────────────────────────────────────────────────
 
@@ -210,31 +223,26 @@ def check_clip(path):
     """Refuse clips with black bars built into the picture, and HDR ones (they look grey)."""
     trc = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-         "stream=width,height,color_transfer", "-of", "default=nw=1", str(path)],
+         "stream=color_transfer", "-of", "default=nw=1", str(path)],
         capture_output=True, text=True, timeout=60).stdout
     info = dict(x.split("=", 1) for x in trc.split() if "=" in x)
     if info.get("color_transfer") in ("smpte2084", "arib-std-b67"):
         raise RuntimeError("HDR clip")
+    # Squeezed to 640x360 so that rotated clips need no special care
     out = subprocess.run(
         ["ffmpeg", "-nostdin", "-hide_banner", "-t", "6", "-i", str(path),
-         "-vf", "fps=2,cropdetect=limit=22:round=2:reset=0", "-an", "-f", "null", "-"],
+         "-vf", "fps=2,scale=640:360,cropdetect=limit=22:round=2:reset=0", "-an", "-f", "null", "-"],
         capture_output=True, text=True, errors="replace", timeout=120).stderr
-    crops = re.findall(r"crop=(\d+):(\d+):", out)
-    if crops and info.get("width"):
-        w, h = map(int, crops[-1])
-        # Bars are at the sides or at top and bottom; a dark night sky is not a bar,
-        # so only a cut on one axis with the other one complete counts
-        rw, rh = w / int(info["width"]), h / int(info["height"])
-        if (rw < 0.93 and rh > 0.98) or (rh < 0.93 and rw > 0.98 and _symmetric(out)):
-            raise RuntimeError("black bars")
-
-
-def _symmetric(log):
-    """Bars at top and bottom have the same height; darkness rarely does."""
-    y1, y2, h = (re.findall(p, log) for p in (r"y1:(\d+)", r"y2:(\d+)", r"\d+x(\d+)[ ,]"))
-    if not (y1 and y2 and h):
-        return False
-    return abs(int(y1[-1]) - (int(h[0]) - 1 - int(y2[-1]))) <= 6
+    found = re.findall(r"x1:(-?\d+) x2:(-?\d+) y1:(-?\d+) y2:(-?\d+)", out)
+    if not found:
+        return
+    x1, x2, y1, y2 = map(int, found[-1])
+    left, right, top, bottom = x1, 639 - x2, y1, 359 - y2
+    # Real bars are equal on both sides while the other axis is complete;
+    # a dark sky, ground or night scene is not
+    if (min(left, right) > 20 and abs(left - right) <= 8 and top + bottom < 8) or \
+            (min(top, bottom) > 12 and abs(top - bottom) <= 6 and left + right < 8):
+        raise RuntimeError("black bars")
 
 
 def normalize(clips, max_clips, portrait=False, trim=12):
@@ -374,7 +382,7 @@ def produce(topic, idx, used):
     n_main = 12 if len(tall) >= 9 else max(MIN_MAIN_CLIPS, min(12, len(wide) - 6))
     main = normalize(wide, n_main)
     if len(main) < MIN_MAIN_CLIPS:
-        raise RuntimeError(f"Only {len(main)} landscape clips could be used")
+        raise NoFootage(f"only {len(main)} usable landscape clips")
     music = download_music(topic['music_url'])
     main_path = render(main, topic['captions_main'], music, str(WORK_DIR / 'FINAL_main.mp4'),
                        95, 0, 50, 'h-170', 1920)
@@ -389,10 +397,13 @@ def produce(topic, idx, used):
     for n, part in enumerate((short_clips[:split], short_clips[split:]), 1):
         if sum(d for _, d, _ in part) < 10:
             continue          # better one good Short than a second one with repeated clips
-        out = render(part, topic[f'captions_short{n}'], music, str(WORK_DIR / f'SHORT{n}.mp4'),
-                     57, 25 * n, 60, 'h-420', 1080)
-        check_video(out, 8, 60)
-        shorts.append(out)
+        try:              # the main video is ready: never throw it away for a Short
+            out = render(part, topic[f'captions_short{n}'], music, str(WORK_DIR / f'SHORT{n}.mp4'),
+                         57, 25 * n, 60, 'h-420', 1080)
+            check_video(out, 8, 60)
+            shorts.append(out)
+        except Exception as e:
+            print(f"Short {n} could not be built: {e}")
     return main_path, shorts, [relevance.key(c) for _, _, c in main + short_clips]
 
 # ─── CLEANUP ─────────────────────────────────────────────────────────────────

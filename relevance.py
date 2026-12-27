@@ -39,22 +39,33 @@ def words(text):
 _REJECT = {w for r in REJECT for w in words(r)}
 
 
+def _find(need, tags):
+    """Position of the first tag that holds the words of `need` side by side."""
+    pos = 0
+    for tag in tags:
+        for i in range(len(tag) - len(need) + 1):
+            if tag[i:i + len(need)] == need:
+                return pos + i
+        pos += len(tag)
+    return None
+
+
 def score(text, must, reject=()):
     """0 = off topic, or the subject is only a late side remark; 3 = named first.
 
-    must: "snow leopard | irbis" means (snow AND leopard) OR irbis.
+    must: "snow leopard | irbis" = the phrase "snow leopard", or "irbis".
+          "lake+sunrise" = both words anywhere in the description.
     """
-    ws = words(text)
-    have = set(ws)
+    tags = [words(t) for t in text.split(",")]
+    have = {w for t in tags for w in t}
     banned = (_REJECT | {w for r in reject for w in words(r)}) - set(words(must))
     if have & banned:
         return 0
     best = 0
     for option in must.split("|"):
-        need = words(option)
-        if need and set(need) <= have:
-            first = max(ws.index(w) for w in need)
-            best = max(best, 3 if first < 6 else 2 if first < 14 else 0)
+        at = [_find(words(p), tags) for p in option.split("+")]
+        if None not in at:
+            best = max(best, 3 if max(at) < 6 else 2 if max(at) < 14 else 0)
     return best
 
 

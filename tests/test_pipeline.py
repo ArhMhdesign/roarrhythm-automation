@@ -118,6 +118,7 @@ class ClipTests(unittest.TestCase):
         for vf in ("scale=360:360,pad=640:360:140:0", "scale=640:260,pad=640:360:0:50"):
             with self.assertRaises(RuntimeError):
                 producer.check_clip(self.clip(vf))
+        producer.check_clip(self.clip("drawbox=0:0:160:360:black:fill"))   # dark left side
         # dark ground or dark sky is not a bar
         producer.check_clip(self.clip("drawbox=0:200:640:160:black:fill"))
 
@@ -132,6 +133,17 @@ class RelevanceTests(unittest.TestCase):
         self.assertEqual(relevance.score("lake, man, sunrise", "lake sunrise"), 0)
         self.assertEqual(relevance.pexels_text("https://www.pexels.com/video/a-tiger-in-snow-123/"),
                          "a tiger in snow")
+
+    def test_phrases(self):
+        self.assertEqual(relevance.score("horse, beach, sea", "sea horse"), 0)
+        self.assertEqual(relevance.score("shark, white, reef", "white shark"), 0)
+        self.assertEqual(relevance.score("great white shark, fish", "white shark"), 3)
+        self.assertEqual(relevance.score("sunrise, water, lake", "lake+sunrise"), 3)
+
+    def test_generated_music(self):
+        p = os.path.join(tempfile.mkdtemp(), "m.mp3")
+        producer.make_music(p)
+        self.assertAlmostEqual(producer.get_duration(p), 180, delta=3)
 
     def test_used_clips_stay_out(self):
         clip = lambda i: {"id": i, "source": "pixabay", "text": "tiger", "author": i}
