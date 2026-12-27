@@ -1,4 +1,5 @@
 """Preview mode: build the videos, publish nothing, keep contact sheets."""
+import base64
 import os
 import subprocess
 
@@ -18,6 +19,12 @@ def make(videos, clips):
             ["ffmpeg", "-y", "-loglevel", "error", "-i", path, "-frames:v", "1", "-q:v", "6",
              "-vf", f"fps=1/{step},scale=320:-2,tile=5x3", os.path.join(OUT, name + ".jpg")],
             check=True, timeout=1200)
+        small = subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-i", os.path.join(OUT, name + ".jpg"),
+             "-vf", "scale=1100:-2", "-q:v", "9", "-f", "mjpeg", "-"], capture_output=True).stdout
+        text = base64.b64encode(small).decode()
+        for i in range(0, len(text), 4000):          # readable from the run log too
+            print(f"SHEET {name} {text[i:i + 4000]}")
         info = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration,size:stream=codec_name,width,height",
              "-of", "compact", path], capture_output=True, text=True).stdout
