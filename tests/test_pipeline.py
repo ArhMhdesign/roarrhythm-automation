@@ -1,0 +1,195 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import main
+import producer
+import state
+import topics
+
+
+def make_clip(path, size="640x360", seconds=8):
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                    f"testsrc2=size={size}:rate=30:duration={seconds}", "-pix_fmt", "yuv420p",
+                    str(path)], check=True)
+
+
+def make_music(path, seconds=40):
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                    f"sine=frequency=220:duration={seconds}", "-f", "mp3", str(path)], check=True)
+
+
+class StateTests(unittest.TestCase):
+    def setUp(self):
+        self.path = os.path.join(tempfile.mkdtemp(), "state.json")
+        p = mock.patch.object(state, "STATE_PATH", self.path)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_full_cycle_has_no_repeat(self):
+        seen = []
+        for _ in range(100):
+            i = state.pick(100)
+            state.mark_done(i)
+            seen.append(i)
+        self.assertEqual(sorted(seen), list(range(100)))
+        self.assertNotIn(state.pick(100), seen[-15:])
+
+    def test_killed_run_does_not_block_the_next_one(self):
+        state.save({"pool": [7, 1, 2]})
+        self.assertEqual(state.pick(10), 7)      # killed here, nothing recorded
+        self.assertEqual(state.pick(10), 1)
+        self.assertEqual(state.load()["pool"], [1, 2, 7])
+
+    def test_failed_topic_goes_last_and_upload_error_keeps_it_first(self):
+        state.save({"pool": [7, 1, 2]})
+        state.mark_failed(state.pick(10))
+        self.assertEqual(state.load()["pool"], [1, 2, 7])
+        state.pick(10)
+        state.release()
+        self.assertEqual(state.pick(10), 1)
+
+    def test_published_recently(self):
+        self.assertFalse(state.published_recently())
+        state.save({"pool": [1]})
+        state.mark_done(state.pick(10))
+        self.assertTrue(state.published_recently())
+
+    def test_committed_state_is_valid(self):
+        real = json.loads((Path(state.__file__).parent / "state.json").read_text())
+        pool = real["pool"]
+        self.assertEqual(len(pool), len(set(pool)))
+        self.assertTrue(all(0 <= i < len(topics.TOPICS) for i in pool))
+
+
+class Response:
+    def __init__(self, code, body=b"data", headers=None):
+        self.status_code, self.body, self.headers = code, body, headers or {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise producer.requests.HTTPError(str(self.status_code), response=self)
+
+    def iter_content(self, n):
+        yield self.body
+
+
+class FetchTests(unittest.TestCase):
+    def test_429_is_retried(self):
+        dest = os.path.join(tempfile.mkdtemp(), "f")
+        with mock.patch.object(producer.requests, "get",
+                               side_effect=[Response(429, headers={"Retry-After": "7"}), Response(200)]), \
+                mock.patch.object(producer.time, "sleep") as sleep:
+            producer.fetch("https://x/y", dest)
+        sleep.assert_called_once_with(7)
+        self.assertEqual(Path(dest).read_bytes(), b"data")
+
+    def test_404_is_not_retried(self):
+        with mock.patch.object(producer.requests, "get", return_value=Response(404)) as get:
+            with self.assertRaises(producer.requests.HTTPError):
+                producer.fetch("https://x/y", os.devnull)
+        self.assertEqual(get.call_count, 1)
+
+
+class TopicTests(unittest.TestCase):
+    def test_topics_are_valid(self):
+        self.assertGreaterEqual(len(topics.TOPICS), 92)
+        self.assertTrue(all(isinstance(u, str) for u in topics.MUSIC_FALLBACK_URLS))
+        for t in topics.TOPICS:
+            self.assertLessEqual(len(t["title_main"]), 100)
+            # Double-encoded emoji once reached the public titles
+            self.assertFalse(any(0x80 <= ord(c) < 0xA0 for v in t.values() for c in str(v)), t["name"])
+
+
+class ProduceTests(unittest.TestCase):
+    def test_hanging_ffmpeg_is_stopped(self):
+        t = time.monotonic()
+        with self.assertRaises(RuntimeError):
+            producer.run_ffmpeg("sleep 30; true", timeout=1)
+        self.assertLess(time.monotonic() - t, 5)
+
+    def test_best_file(self):
+        files = [{"height": 7680}, {"height": 1920}, {"height": 1280}]
+        self.assertEqual(producer.best_file(files, "height", 1920)["height"], 1920)
+        self.assertEqual(producer.best_file(files[2:], "height", 1920)["height"], 1280)
+
+    def test_hanging_clip_is_skipped_and_videos_are_made(self):
+        """Portrait clip 8 hangs, as on every run from 4 November 2026."""
+        work = Path(tempfile.mkdtemp())
+        real, calls = producer.run_ffmpeg, []
+
+        def run(cmd, timeout=900):
+            if "raw_p_07" in cmd:
+                calls.append(1)
+                return real("sleep 60; true", timeout=1)
+            return real(cmd, timeout)
+
+        def fetch(url, dest, **kw):
+            make_clip(dest)
+
+        def music(url):
+            p = work / "music.mp3"
+            if not p.exists():
+                make_music(p)
+            return str(p)
+
+        clips = lambda s, n: [{"url": "u", "dur": 8, "id": i, "source": s} for i in range(n)]
+        with mock.patch.multiple(producer, WORK_DIR=work, run_ffmpeg=run, fetch=fetch,
+                                 download_music=music, FONT_PATH=producer.FALLBACK_FONT,
+                                 search_pixabay=lambda q, **k: clips("pixabay", 4),
+                                 search_pexels_landscape=lambda q: [],
+                                 search_pexels_portrait=lambda q: clips("pexels_portrait", 9)), \
+                mock.patch.object(producer.build_drawtext, "__defaults__",
+                                  (50, "h-170", producer.FALLBACK_FONT)):
+            main_path, norm = producer.produce_main(topics.TOPICS[7])
+            s1, s2 = producer.produce_shorts(topics.TOPICS[7], norm)
+            self.assertEqual(calls, [1])
+            self.assertTrue((work / "norm_p_08.mp4").exists())
+            for p in (main_path, s1, s2):
+                self.assertGreater(producer.get_duration(p), 15)
+
+
+class MainTests(StateTests):
+    def run_main(self, produce, upload):
+        with mock.patch.multiple(main, get_youtube=mock.DEFAULT, setup=mock.DEFAULT,
+                                 cleanup=mock.DEFAULT, produce_main=produce,
+                                 produce_shorts=mock.Mock(return_value=("a", "b")),
+                                 upload_video=upload, get_channel_stats=mock.Mock(return_value={}),
+                                 report_success=mock.DEFAULT, report_error=mock.DEFAULT) as m:
+            return main.main(), m
+
+    def test_bad_topic_is_replaced_same_day(self):
+        state.save({"pool": [3, 4, 5]})
+        code, m = self.run_main(mock.Mock(side_effect=[RuntimeError("x"), ("m", [])]),
+                                mock.Mock(return_value=("id", "url")))
+        self.assertEqual(code, 0)
+        self.assertEqual(m["report_success"].call_args[0][0], topics.TOPICS[4]["name"])
+        self.assertEqual(state.load()["pool"], [5, 3])
+
+    def test_short_failure_does_not_repeat_main(self):
+        state.save({"pool": [3, 4]})
+        code, _ = self.run_main(mock.Mock(return_value=("m", [])),
+                                mock.Mock(side_effect=[("i", "u"), RuntimeError("quota"), ("i", "u")]))
+        self.assertEqual((code, state.load()["pool"]), (0, [4]))
+
+    def test_main_upload_failure_keeps_topic(self):
+        state.save({"pool": [3, 4]})
+        code, _ = self.run_main(mock.Mock(return_value=("m", [])), mock.Mock(side_effect=RuntimeError("quota")))
+        self.assertEqual((code, state.load()["pool"]), (1, [3, 4]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,7 +5,10 @@ No Google Drive dependency — works standalone in GitHub Actions.
 """
 
 import os
+import shutil
+import signal
 import subprocess
+import time
 import requests
 import glob
 from pathlib import Path
@@ -14,33 +17,91 @@ HEADERS = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
 PIXABAY_KEY = os.environ.get('PIXABAY_KEY', '')
 PEXELS_KEY = os.environ.get('PEXELS_KEY', '')
 FONT_PATH = '/tmp/Montserrat-Bold.ttf'
+CLIP_TIMEOUT = 180   # seconds to encode one 12s clip (normally 5-15)
+FALLBACK_FONT = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
 WORK_DIR = Path('/tmp/roarrhythm')
+
+def fetch(url, dest, headers=None, attempts=3, max_seconds=300):
+    """Download url to dest. Waits and retries when the CDN rate-limits (429) or fails."""
+    for attempt in range(1, attempts + 1):
+        wait = 15 * attempt
+        try:
+            deadline = time.monotonic() + max_seconds
+            with requests.get(url, headers=headers or HEADERS, stream=True, timeout=60) as r:
+                if r.status_code == 429 or r.status_code >= 500:
+                    after = r.headers.get("Retry-After", "")
+                    if after.isdigit():
+                        wait = min(int(after), 90)
+                r.raise_for_status()
+                with open(dest, "wb") as f:
+                    for chunk in r.iter_content(1024 * 1024):
+                        f.write(chunk)
+                        if time.monotonic() > deadline:
+                            raise TimeoutError(f"download exceeded {max_seconds}s")
+            return
+        except requests.HTTPError as e:
+            code = e.response.status_code
+            if attempt == attempts or (code != 429 and code < 500):
+                raise
+        except (requests.RequestException, TimeoutError):
+            if attempt == attempts:
+                raise
+        time.sleep(wait)
 
 def setup():
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     # Install font
     if not Path(FONT_PATH).exists():
-        r = requests.get(
-            'https://github.com/google/fonts/raw/main/ofl/montserrat/static/Montserrat-Bold.ttf',
-            headers=HEADERS, timeout=30
-        )
-        Path(FONT_PATH).write_bytes(r.content)
+        try:
+            fetch('https://github.com/google/fonts/raw/main/ofl/montserrat/static/Montserrat-Bold.ttf',
+                  FONT_PATH)
+        except Exception as e:
+            print(f"Font download failed ({e}); using {FALLBACK_FONT}")
+            shutil.copy(FALLBACK_FONT, FONT_PATH)
     print("Setup complete")
 
-def run_ffmpeg(cmd):
-    r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-    if r.returncode != 0:
-        print(f"FFmpeg error: {r.stderr[-400:]}")
+def run_ffmpeg(cmd, timeout=900):
+    """Run FFmpeg with a hard time limit. The whole process group is killed:
+    killing only the shell would leave FFmpeg running and block forever."""
+    p = subprocess.Popen(cmd, shell=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                         text=True, errors='replace', start_new_session=True)
+    try:
+        _, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        raise RuntimeError(f"FFmpeg exceeded {timeout}s")
+    if p.returncode != 0:
+        print(f"FFmpeg error: {err[-400:]}")
         raise RuntimeError("FFmpeg failed")
-    return r
+
+def check_video(path, min_seconds, max_seconds):
+    """Refuse to upload a broken file."""
+    out = subprocess.run(
+        ['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type',
+         '-of', 'csv=p=0', str(path)],
+        capture_output=True, text=True, timeout=120).stdout
+    dur = get_duration(path)
+    if 'video' not in out or 'audio' not in out or not min_seconds <= dur <= max_seconds:
+        raise RuntimeError(f"Bad output {Path(path).name}: {dur:.0f}s, streams {out.split()}")
+
+def best_file(files, side, target):
+    """Smallest file that already covers the output size, else the largest.
+    4K/8K sources add nothing to a 1080p video and are slow to decode."""
+    files = sorted(files, key=lambda f: f.get(side) or 0)
+    return next((f for f in files if (f.get(side) or 0) >= target), files[-1])
 
 def get_duration(path):
     r = subprocess.run(
         ['ffprobe', '-v', 'quiet', '-show_entries', 'format=duration',
          '-of', 'csv=p=0', str(path)],
-        capture_output=True, text=True
+        capture_output=True, text=True, timeout=120
     )
-    return float(r.stdout.strip() or 0)
+    try:
+        return float(r.stdout.strip())
+    except ValueError:
+        return 0.0
 
 def download_music(music_url):
     music_path = WORK_DIR / 'music.mp3'
@@ -62,11 +123,7 @@ def download_music(music_url):
     from topics import MUSIC_FALLBACK_URLS
     for url in MUSIC_FALLBACK_URLS:
         try:
-            r = requests.get(url, stream=True, headers=HEADERS, timeout=60)
-            r.raise_for_status()
-            with open(music_path, 'wb') as f:
-                for chunk in r.iter_content(16384):
-                    f.write(chunk)
+            fetch(url, music_path, max_seconds=120)
             if get_duration(music_path) > 30:
                 print(f"Music from CDN: {get_duration(music_path):.1f}s")
                 return str(music_path)
@@ -137,13 +194,10 @@ def search_pexels_landscape(queries):
                 if v.get('duration', 0) < 6:
                     continue
                 # Pick best file
-                files = sorted(
-                    [f for f in v.get('video_files', [])
-                     if f.get('width', 0) >= 1280 and f.get('file_type') == 'video/mp4'],
-                    key=lambda x: x.get('width', 0), reverse=True
-                )
+                files = [f for f in v.get('video_files', [])
+                         if (f.get('width') or 0) >= 1280 and f.get('file_type') == 'video/mp4']
                 if files:
-                    f = files[0]
+                    f = best_file(files, 'width', 1920)
                     w = f.get('width', 0)
                     h = f.get('height', 1)
                     if (w / h) >= 1.5:
@@ -167,13 +221,10 @@ def search_pexels_portrait(queries):
             for v in resp.json().get('videos', []):
                 if v.get('duration', 0) < 5:
                     continue
-                files = sorted(
-                    [f for f in v.get('video_files', [])
-                     if f.get('height', 0) >= 1080 and f.get('file_type') == 'video/mp4'],
-                    key=lambda x: x.get('height', 0), reverse=True
-                )
+                files = [f for f in v.get('video_files', [])
+                         if (f.get('height') or 0) >= 1080 and f.get('file_type') == 'video/mp4']
                 if files:
-                    f = files[0]
+                    f = best_file(files, 'height', 1920)
                     clips.append({'url': f['link'], 'dur': v['duration'],
                                   'id': v['id'], 'w': f.get('width', 0),
                                   'h': f.get('height', 0), 'source': 'pexels_portrait'})
@@ -186,8 +237,10 @@ def search_pexels_portrait(queries):
 def normalize_landscape(clips, max_clips=12, trim=12):
     """Download and normalize clips to 1920x1080 landscape, audio stripped."""
     norm_paths = []
-    selected = clips[:max_clips]
-    for i, clip in enumerate(selected):
+    # Bad clips are skipped and replaced by the next candidates
+    for i, clip in enumerate(clips[:max_clips * 2]):
+        if len(norm_paths) >= max_clips:
+            break
         norm = WORK_DIR / f'norm_l_{i:02d}.mp4'
         if norm.exists() and get_duration(norm) > 1:
             norm_paths.append((str(norm), get_duration(norm)))
@@ -196,11 +249,7 @@ def normalize_landscape(clips, max_clips=12, trim=12):
         raw = WORK_DIR / f'raw_l_{i:02d}.mp4'
         print(f"  [L{i+1:02d}] DL {clip['id']} ({clip['source']})...", end=' ', flush=True)
         try:
-            r = requests.get(clip['url'], stream=True, headers=HEADERS, timeout=90)
-            r.raise_for_status()
-            with open(raw, 'wb') as f:
-                for chunk in r.iter_content(16384):
-                    f.write(chunk)
+            fetch(clip['url'], raw, attempts=2)
             real_dur = get_duration(raw)
             trim_dur = min(real_dur, trim)
             print(f"{real_dur:.0f}s->{trim_dur:.0f}s", end=' ', flush=True)
@@ -209,22 +258,28 @@ def normalize_landscape(clips, max_clips=12, trim=12):
                 f'-vf "scale=1920:1080:force_original_aspect_ratio=increase,'
                 f'crop=1920:1080,setsar=1" '
                 f'-t {trim_dur:.3f} -r 30 -c:v libx264 -preset fast -crf 22 -an '
-                f'"{norm}" -loglevel error'
+                f'"{norm}" -loglevel error',
+                timeout=CLIP_TIMEOUT
             )
             raw.unlink(missing_ok=True)
             d = get_duration(norm)
+            if d < 1:
+                raise RuntimeError("empty clip")
             norm_paths.append((str(norm), d))
             print(f"ok ({d:.1f}s)")
         except Exception as e:
             print(f"SKIP: {e}")
             raw.unlink(missing_ok=True)
+            norm.unlink(missing_ok=True)
     return norm_paths
 
 def normalize_portrait(clips, max_clips=8, trim=12):
     """Download and normalize clips to 1080x1920 portrait, audio stripped."""
     norm_paths = []
-    selected = clips[:max_clips]
-    for i, clip in enumerate(selected):
+    # Bad clips are skipped and replaced by the next candidates
+    for i, clip in enumerate(clips[:max_clips * 2]):
+        if len(norm_paths) >= max_clips:
+            break
         norm = WORK_DIR / f'norm_p_{i:02d}.mp4'
         if norm.exists() and get_duration(norm) > 1:
             norm_paths.append((str(norm), get_duration(norm)))
@@ -233,11 +288,7 @@ def normalize_portrait(clips, max_clips=8, trim=12):
         raw = WORK_DIR / f'raw_p_{i:02d}.mp4'
         print(f"  [P{i+1:02d}] DL {clip['id']} ({clip['source']})...", end=' ', flush=True)
         try:
-            r = requests.get(clip['url'], stream=True, headers=HEADERS, timeout=90)
-            r.raise_for_status()
-            with open(raw, 'wb') as f:
-                for chunk in r.iter_content(16384):
-                    f.write(chunk)
+            fetch(clip['url'], raw, attempts=2)
             real_dur = get_duration(raw)
             trim_dur = min(real_dur, trim)
             print(f"{real_dur:.0f}s->{trim_dur:.0f}s", end=' ', flush=True)
@@ -246,15 +297,19 @@ def normalize_portrait(clips, max_clips=8, trim=12):
                 f'-vf "scale=1080:1920:force_original_aspect_ratio=increase,'
                 f'crop=1080:1920,setsar=1" '
                 f'-t {trim_dur:.3f} -r 30 -c:v libx264 -preset fast -crf 22 -an '
-                f'"{norm}" -loglevel error'
+                f'"{norm}" -loglevel error',
+                timeout=CLIP_TIMEOUT
             )
             raw.unlink(missing_ok=True)
             d = get_duration(norm)
+            if d < 1:
+                raise RuntimeError("empty clip")
             norm_paths.append((str(norm), d))
             print(f"ok ({d:.1f}s)")
         except Exception as e:
             print(f"SKIP: {e}")
             raw.unlink(missing_ok=True)
+            norm.unlink(missing_ok=True)
     return norm_paths
 
 # ─── CONCAT ─────────────────────────────────────────────────────────────────
@@ -359,6 +414,7 @@ def produce_main(topic):
     )
     size_mb = Path(output).stat().st_size / 1e6
     print(f"Main video: {size_mb:.1f}MB | {get_duration(output):.1f}s")
+    check_video(output, 15, 100)
     return output, norm_paths
 
 # ─── PRODUCE SHORTS (9:16) ───────────────────────────────────────────────────
@@ -446,6 +502,8 @@ def produce_shorts(topic, landscape_norm_paths):
     s2_mb = Path(short2_out).stat().st_size / 1e6
     print(f"Short 2: {s2_mb:.1f}MB | {get_duration(short2_out):.1f}s")
 
+    check_video(short1_out, 8, 60)
+    check_video(short2_out, 5, 60)
     return short1_out, short2_out
 
 # ─── CLEANUP ─────────────────────────────────────────────────────────────────

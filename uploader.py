@@ -5,6 +5,7 @@ Uses OAuth2 refresh token — no browser interaction needed.
 
 import os
 import time
+import httplib2
 from pathlib import Path
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
@@ -78,6 +79,13 @@ def upload_video(youtube, video_path, title, description, tags,
                 time.sleep(wait)
             else:
                 raise
+        except (OSError, httplib2.HttpLib2Error) as e:
+            # Resumes the same upload session, so no duplicate video.
+            if retry >= 5:
+                raise
+            retry += 1
+            print(f"  Network error during upload ({e}); resuming...")
+            time.sleep(2 ** retry)
 
     video_id = response['id']
     url = f"https://youtu.be/{video_id}"
