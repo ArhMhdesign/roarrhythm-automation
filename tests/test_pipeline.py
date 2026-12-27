@@ -106,6 +106,22 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(get.call_count, 1)
 
 
+class ClipTests(unittest.TestCase):
+    def clip(self, vf):
+        p = os.path.join(tempfile.mkdtemp(), "c.mp4")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "testsrc2=size=640x360:rate=10:duration=4", "-vf", vf + ",format=yuv420p", p], check=True)
+        return p
+
+    def test_black_bars_are_refused(self):
+        producer.check_clip(self.clip("null"))
+        for vf in ("scale=360:360,pad=640:360:140:0", "scale=640:260,pad=640:360:0:50"):
+            with self.assertRaises(RuntimeError):
+                producer.check_clip(self.clip(vf))
+        # dark ground or dark sky is not a bar
+        producer.check_clip(self.clip("drawbox=0:200:640:160:black:fill"))
+
+
 class RelevanceTests(unittest.TestCase):
     def test_every_topic_has_a_rule(self):
         self.assertEqual(set(subjects.MUST), set(range(len(topics.TOPICS))))

@@ -5,6 +5,7 @@ No Google Drive dependency — works standalone in GitHub Actions.
 """
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -58,7 +59,7 @@ def setup():
     # Install font
     if not Path(FONT_PATH).exists():
         try:
-            fetch('https://github.com/google/fonts/raw/main/ofl/montserrat/static/Montserrat-Bold.ttf',
+            fetch('https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-Bold.ttf',
                   FONT_PATH)
         except Exception as e:
             print(f"Font download failed ({e}); using {FALLBACK_FONT}")
@@ -205,6 +206,37 @@ def search_pexels(queries, min_duration, orientation="landscape"):
 
 # ─── NORMALIZATION ───────────────────────────────────────────────────────────
 
+def check_clip(path):
+    """Refuse clips with black bars built into the picture, and HDR ones (they look grey)."""
+    trc = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=width,height,color_transfer", "-of", "default=nw=1", str(path)],
+        capture_output=True, text=True, timeout=60).stdout
+    info = dict(x.split("=", 1) for x in trc.split() if "=" in x)
+    if info.get("color_transfer") in ("smpte2084", "arib-std-b67"):
+        raise RuntimeError("HDR clip")
+    out = subprocess.run(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-t", "6", "-i", str(path),
+         "-vf", "fps=2,cropdetect=limit=22:round=2:reset=0", "-an", "-f", "null", "-"],
+        capture_output=True, text=True, errors="replace", timeout=120).stderr
+    crops = re.findall(r"crop=(\d+):(\d+):", out)
+    if crops and info.get("width"):
+        w, h = map(int, crops[-1])
+        # Bars are at the sides or at top and bottom; a dark night sky is not a bar,
+        # so only a cut on one axis with the other one complete counts
+        rw, rh = w / int(info["width"]), h / int(info["height"])
+        if (rw < 0.93 and rh > 0.98) or (rh < 0.93 and rw > 0.98 and _symmetric(out)):
+            raise RuntimeError("black bars")
+
+
+def _symmetric(log):
+    """Bars at top and bottom have the same height; darkness rarely does."""
+    y1, y2, h = (re.findall(p, log) for p in (r"y1:(\d+)", r"y2:(\d+)", r"\d+x(\d+)[ ,]"))
+    if not (y1 and y2 and h):
+        return False
+    return abs(int(y1[-1]) - (int(h[0]) - 1 - int(y2[-1]))) <= 6
+
+
 def normalize(clips, max_clips, portrait=False, trim=12):
     """Download and reframe clips (no sound) until there are max_clips good ones.
     Returns [(path, duration, clip)]; bad clips are skipped."""
@@ -219,10 +251,12 @@ def normalize(clips, max_clips, portrait=False, trim=12):
         print(f"  [{tag}{i+1:02d}] {relevance.key(clip)} [{clip['text'][:70]}]", end=' ', flush=True)
         try:
             fetch(clip['url'], raw, attempts=2)
+            check_clip(raw)
             run_ffmpeg(
                 f'ffmpeg -y -i "{raw}" '
-                f'-vf "scale={w}:{h}:force_original_aspect_ratio=increase,'
-                f'crop={w}:{h},setsar=1,format=yuv420p" '
+                f'-vf "scale={w}:{h}:force_original_aspect_ratio=increase:out_range=tv:out_color_matrix=bt709,'
+                f'crop={w}:{h},setsar=1,format=yuv420p,'
+                f'setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709" '
                 f'-t {trim} -r 30 -c:v libx264 -preset fast -crf 22 -an '
                 f'"{norm}" -loglevel error',
                 timeout=CLIP_TIMEOUT
