@@ -29,7 +29,7 @@ def _notes(notes):
     return [f"⚠️ {html.escape(str(n)[:200])}" for n in notes]
 
 
-def report_success(topic_name, main_url, short1_url, short2_url, channel_stats, notes=()):
+def report_success(topic_name, main_url, short_urls, channel_stats, notes=()):
     now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
     subs = channel_stats.get('subscribers', 'N/A')
     total = channel_stats.get('total_views', 'N/A')
@@ -45,8 +45,7 @@ def report_success(topic_name, main_url, short1_url, short2_url, channel_stats, 
         f"🎬 <b>Today: {topic_name}</b>",
         "",
         f"▶️ Main Video: {main_url}",
-        f"📱 Short #1: {short1_url}",
-        f"📱 Short #2: {short2_url}",
+        *(f"📱 Short #{n}: {u}" for n, u in enumerate(short_urls, 1)),
         "",
         "📊 <b>Channel Stats:</b>",
         f"👥 Subscribers: {subs_str}",

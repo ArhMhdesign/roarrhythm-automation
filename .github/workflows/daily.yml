@@ -6,13 +6,19 @@ on:
     # net: main.py exits at once if a video was published in the last 12 hours.
     - cron: "17 9 * * *"    # 12:17 Turkey
     - cron: "17 15 * * *"   # 18:17 Turkey
-  workflow_dispatch:        # manual run, always publishes
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "publish = upload now, preview = build only, audit = count footage"
+        type: choice
+        options: [publish, preview, audit]
+        default: publish
 
 permissions:
   contents: write
 
 concurrency:
-  group: daily-upload
+  group: daily-${{ inputs.mode || 'publish' }}
   cancel-in-progress: false
 
 jobs:
@@ -24,7 +30,8 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v5
         with:
-          ref: main   # latest state.json, also when this run waited in the queue
+          # main: latest state.json, also when this run waited in the queue
+          ref: ${{ (inputs.mode == 'preview' || inputs.mode == 'audit') && github.ref || 'main' }}
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -47,6 +54,7 @@ jobs:
         timeout-minutes: 100
         env:
           PYTHONUNBUFFERED: "1"
+          MODE: ${{ inputs.mode || 'publish' }}
           PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
           PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
@@ -54,11 +62,20 @@ jobs:
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python main.py
+        run: |
+          if [ "$MODE" = audit ]; then python audit.py; else python main.py; fi
+
+      - name: Keep preview
+        if: inputs.mode == 'preview'
+        uses: actions/upload-artifact@v5
+        with:
+          name: preview
+          path: preview/
+          retention-days: 3
 
       # Also after a failure or timeout: that is how a bad topic gets skipped.
       - name: Save topic state
-        if: always()
+        if: always() && inputs.mode != 'preview' && inputs.mode != 'audit'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -74,7 +91,7 @@ jobs:
 
       # Covers what main.py cannot report itself: timeout, setup or push errors.
       - name: Telegram alarm
-        if: failure() || cancelled()
+        if: (failure() || cancelled()) && inputs.mode != 'preview' && inputs.mode != 'audit'
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

@@ -9,34 +9,41 @@ import traceback
 
 import state
 from topics import TOPICS
-from producer import setup, produce_main, produce_shorts, cleanup
+import preview
+from producer import NoFootage, setup, produce, cleanup
 from uploader import get_youtube, upload_video, get_channel_stats
 from reporter import report_success, report_error
 
-MAX_TOPICS_PER_RUN = 3
+MAX_FAILURES = 3        # broken downloads, FFmpeg errors ...
+MAX_NO_FOOTAGE = 15     # topics skipped because stock sites have too little of them
 
 
 def produce_next(notes):
     """Produce the next topic; if it cannot be produced, move on to another."""
-    last_error = None
-    for _ in range(MAX_TOPICS_PER_RUN):
+    data = state.load()
+    used = data.get("used", {})
+    failures, skipped = 0, []
+    while failures < MAX_FAILURES and len(skipped) < MAX_NO_FOOTAGE:
         idx = state.pick(len(TOPICS))
         topic = TOPICS[idx]
-        print(f"\n{'='*50}")
-        print(f"RoarRhythm Daily - Topic: {topic['name']}")
-        print('='*50, flush=True)
+        print(f"Today's topic: {topic['name']}", flush=True)
         try:
             cleanup()   # clips of a failed topic must never leak into this one
-            main_path, norm_paths = produce_main(topic)
-            short1_path, short2_path = produce_shorts(topic, norm_paths)
-            return idx, topic, main_path, short1_path, short2_path
-        except Exception as e:
-            print(f"Topic '{topic['name']}' failed: {e}")
-            print(traceback.format_exc(), flush=True)
+            return (idx, topic) + tuple(produce(topic, idx, used))
+        except NoFootage as exc:
+            print(f"  skipped, {exc}", flush=True)
+            state.drop(idx)
+            skipped.append(topic["name"])
+        except Exception as exc:
+            print(f"Topic '{topic['name']}' failed: {exc}\n{traceback.format_exc()}", flush=True)
             state.mark_failed(idx)
-            notes.append(f"Skipped topic {topic['name']}: {e}")
-            last_error = e
-    raise RuntimeError(f"{MAX_TOPICS_PER_RUN} topics failed in a row. Last: {last_error}")
+            notes.append(f"Topic {topic['name']} failed: {exc}")
+            failures += 1
+        finally:
+            if skipped:
+                notes[:] = [n for n in notes if not n.startswith("No footage")]
+                notes.append("No footage that fits: " + ", ".join(skipped))
+    raise RuntimeError(f"No topic could be produced ({failures} failed, {len(skipped)} without footage)")
 
 
 def main():
@@ -50,7 +57,10 @@ def main():
         # Check the YouTube login first: no point rendering if it is revoked.
         youtube = get_youtube()
         setup()
-        idx, topic, main_path, short1_path, short2_path = produce_next(notes)
+        idx, topic, main_path, shorts, clips = produce_next(notes)
+        if os.environ.get("MODE") == "preview":
+            preview.make([main_path, *shorts], clips)
+            return 0
 
         print("\n=== UPLOADING TO YOUTUBE ===", flush=True)
         try:
@@ -65,11 +75,11 @@ def main():
         except Exception:
             state.release()
             raise
-        state.mark_done(idx)
+        state.mark_done(idx, clips)
 
         # The main video is public; a Short problem must not cause a re-upload.
         short_urls = []
-        for n, path in ((1, short1_path), (2, short2_path)):
+        for n, path in enumerate(shorts, 1):
             try:
                 _, url = upload_video(
                     youtube, path,
@@ -85,8 +95,7 @@ def main():
                 url = 'not uploaded'
             short_urls.append(url)
 
-        report_success(topic['name'], main_url, *short_urls,
-                       get_channel_stats(youtube), notes)
+        report_success(topic['name'], main_url, short_urls, get_channel_stats(youtube), notes)
         cleanup()
         print(f"\nSUCCESS: {topic['name']}\n  Main: {main_url}\n  Shorts: {short_urls}")
         return 0

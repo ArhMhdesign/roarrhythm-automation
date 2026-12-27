@@ -6,6 +6,8 @@ Topic pool and run state, kept in state.json.
                 the next run moves that topic to the end instead of hanging on
                 it again
   recent        last published topics, kept away from the front on a reshuffle
+  used          clips already published, with the date, so none comes back soon
+  music         last date each track was used, for rotation
   last_success  UTC time of the last published main video
 """
 import json
@@ -62,11 +64,18 @@ def pick(n_topics, path=None):
     return pool[0]
 
 
-def mark_done(idx, path=None):
+def mark_done(idx, clips=(), music=None, path=None):
     """Main video is public: never publish this topic again in this cycle."""
     state = load(path)
     state["pool"] = [i for i in state.get("pool", []) if i != idx]
     state["recent"] = ([i for i in state.get("recent", []) if i != idx] + [idx])[-RECENT_KEEP:]
+    today = datetime.now(timezone.utc).date()
+    used = state.setdefault("used", {})
+    used.update({c: today.isoformat() for c in clips})
+    oldest = (today - timedelta(days=365)).isoformat()
+    state["used"] = {k: d for k, d in used.items() if d >= oldest}
+    if music:
+        state.setdefault("music", {})[music] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     state["attempting"] = None
     state["last_success"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     save(state, path)
@@ -76,6 +85,14 @@ def mark_failed(idx, path=None):
     """Production failed: try this topic again at the end of the cycle."""
     state = load(path)
     _to_end(state, idx)
+    state["attempting"] = None
+    save(state, path)
+
+
+def drop(idx, path=None):
+    """No on-topic footage left: leave the topic out until the next cycle."""
+    state = load(path)
+    state["pool"] = [i for i in state.get("pool", []) if i != idx]
     state["attempting"] = None
     save(state, path)
 
