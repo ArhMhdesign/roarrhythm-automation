@@ -252,7 +252,7 @@ def check_brightness(path):
          "fps=1,scale=160:90,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-",
          "-an", "-f", "null", "-"], capture_output=True, text=True, timeout=180).stdout
     luma = [float(x) for x in re.findall(r"YAVG=([\d.]+)", out)]
-    if luma and sum(y < 21 for y in luma) >= len(luma) / 3:      # 16 is pure black
+    if luma and sum(y < 24 for y in luma) >= len(luma) / 3:      # 16 is pure black
         raise RuntimeError("too dark")
 
 
