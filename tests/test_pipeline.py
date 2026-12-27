@@ -113,6 +113,11 @@ class ClipTests(unittest.TestCase):
                         "testsrc2=size=640x360:rate=10:duration=4", "-vf", vf + ",format=yuv420p", p], check=True)
         return p
 
+    def test_dark_scene_is_refused(self):
+        producer.check_brightness(self.clip("drawbox=0:0:640:260:black:fill"))
+        with self.assertRaises(RuntimeError):
+            producer.check_brightness(self.clip("drawbox=0:0:640:360:0x020202:fill"))
+
     def test_black_bars_are_refused(self):
         producer.check_clip(self.clip("null"))
         for vf in ("scale=360:360,pad=640:360:140:0", "scale=640:260,pad=640:360:0:50"):

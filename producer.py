@@ -245,6 +245,17 @@ def check_clip(path):
         raise RuntimeError("black bars")
 
 
+def check_brightness(path):
+    """Refuse scenes that are practically black for a third of the time or more."""
+    out = subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path), "-vf",
+         "fps=1,scale=160:90,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-",
+         "-an", "-f", "null", "-"], capture_output=True, text=True, timeout=180).stdout
+    luma = [float(x) for x in re.findall(r"YAVG=([\d.]+)", out)]
+    if luma and sum(y < 21 for y in luma) >= len(luma) / 3:      # 16 is pure black
+        raise RuntimeError("too dark")
+
+
 def normalize(clips, max_clips, portrait=False, trim=12):
     """Download and reframe clips (no sound) until there are max_clips good ones.
     Returns [(path, duration, clip)]; bad clips are skipped."""
@@ -272,6 +283,7 @@ def normalize(clips, max_clips, portrait=False, trim=12):
             d = get_duration(norm)
             if d < 1:
                 raise RuntimeError("empty clip")
+            check_brightness(norm)
             done.append((str(norm), d, clip))
             print(f"ok ({d:.1f}s)")
         except Exception as e:
