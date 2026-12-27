@@ -135,6 +135,17 @@ def download_music(music_url):
 SEARCH_ERRORS = []     # filled when a stock site does not answer
 
 
+def api_get(url, **kw):
+    """Search request; waits when the site asks for a pause (429)."""
+    for wait in (20, 45, 0):
+        r = requests.get(url, timeout=30, **kw)
+        if r.status_code != 429 or not wait:
+            break
+        time.sleep(wait)
+    r.raise_for_status()
+    return r
+
+
 class NoFootage(RuntimeError):
     """Too few clips that really show the topic and were not used recently."""
 
@@ -150,10 +161,9 @@ def search_pixabay(queries, min_duration):
     clips = []
     for q in queries:
         try:
-            r = requests.get("https://pixabay.com/api/videos/", timeout=30, params={
+            r = api_get("https://pixabay.com/api/videos/", params={
                 "key": PIXABAY_KEY, "q": q, "per_page": 100, "safesearch": "true",
                 "video_type": "film", "min_width": 1280})
-            r.raise_for_status()
             for hit in r.json().get("hits", []):
                 files = [f for f in hit.get("videos", {}).values()
                          if f.get("url") and (f.get("width") or 0) >= 1280
@@ -276,19 +286,27 @@ def build_drawtext(captions, norm_paths, final_dur, font_size=50, y_pos='h-170',
 
 def render(clips, captions, music, output, max_len, music_start, font_size, y_pos, width):
     combined = str(WORK_DIR / 'combined.mp4')
-    dur = min(concat_clips(clips, combined), max_len)
+    # FFmpeg hung on GitHub (November 2026) when the picture ended exactly at the
+    # requested length while the music was looped without end. So the picture is
+    # always a little longer than needed, and the music is a finite file.
+    dur = min(concat_clips(clips, combined) - 0.2, max_len)
     text = build_drawtext(captions, clips, dur, font_size=font_size, y_pos=y_pos, width=width)
     if get_duration(music) < music_start + 20:
         music_start = 0
+    track = str(WORK_DIR / 'track.wav')
+    loops = int((music_start + dur) // get_duration(music)) + 1
+    run_ffmpeg(f'ffmpeg -y -stream_loop {loops} -i "{music}" -vn -ss {music_start} '
+               f'-t {dur + 1:.2f} -ac 2 -ar 44100 "{track}" -loglevel error', timeout=120)
     print(f"Rendering {Path(output).name} ({dur:.0f}s, {len(clips)} clips)...")
     run_ffmpeg(
-        f'ffmpeg -y -i "{combined}" -stream_loop -1 -i "{music}" -filter_complex '
-        f'"[1:a]volume=0.70,atrim={music_start}:{music_start + dur:.2f},asetpts=PTS-STARTPTS,'
+        f'ffmpeg -y -i "{combined}" -i "{track}" -filter_complex '
+        f'"[1:a]volume=0.70,'
         f'afade=t=out:st={dur - 2:.2f}:d=2[aout];'
         f'[0:v]fade=t=in:st=0:d=1,fade=t=out:st={dur - 2:.2f}:d=2,{text}[vout]" '
         f'-map "[vout]" -map "[aout]" -t {dur:.2f} '
         f'-c:v libx264 -preset fast -crf 20 -c:a aac -b:a 192k '
-        f'-movflags +faststart "{output}" -loglevel error'
+        f'-movflags +faststart "{output}" -loglevel error',
+        timeout=600
     )
     return output
 
@@ -352,6 +370,7 @@ def cleanup():
         str(WORK_DIR / 'combined_*.mp4'),
         str(WORK_DIR / 'combined.mp4'),
         str(WORK_DIR / 'cap_*.txt'),
+        str(WORK_DIR / 'track.wav'),
         str(WORK_DIR / 'concat.txt'),
         str(WORK_DIR / 'music.mp3'),
     ]

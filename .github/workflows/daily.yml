@@ -13,6 +13,9 @@ on:
         type: choice
         options: [publish, preview, audit]
         default: publish
+      topic:
+        description: "optional topic index, see subjects.py"
+        default: ""
 
 permissions:
   contents: write
@@ -55,6 +58,7 @@ jobs:
         env:
           PYTHONUNBUFFERED: "1"
           MODE: ${{ inputs.mode || 'publish' }}
+          TOPIC: ${{ inputs.topic }}
           PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
           PEXELS_KEY: ${{ secrets.PEXELS_KEY }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}

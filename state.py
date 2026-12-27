@@ -58,6 +58,11 @@ def pick(n_topics, path=None):
         fresh = [i for i in range(n_topics) if i not in recent]
         random.shuffle(fresh)
         pool = fresh + recent                    # oldest of the recent ones first
+    want = os.environ.get("TOPIC", "")           # manual run of one topic
+    if want.isdigit() and int(want) in pool:
+        pool.remove(int(want))
+        pool.insert(0, int(want))
+    os.environ.pop("TOPIC", None)
     state["pool"] = pool
     state["attempting"] = pool[0]
     save(state, path)
